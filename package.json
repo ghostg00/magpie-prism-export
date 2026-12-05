@@ -1,0 +1,16 @@
+{
+  "name": "magpie-prism-export",
+  "version": "0.1.0",
+  "description": "ModelPrism 用：经 Magpie 插件工具接口导出单个 ChatGPT/Claude 登录（HMAC 签名，限时，防重放）",
+  "type": "module",
+  "main": "index.js",
+  "files": [
+    "index.js",
+    "README.md"
+  ],
+  "license": "UNLICENSED",
+  "private": true,
+  "engines": {
+    "bun": ">=1.1"
+  }
+}
