@@ -1,20 +1,24 @@
 # magpie-prism-export（Magpie 导出插件）
 
-让 ModelPrism 不用 SSH、只经 HTTP 从一个 Magpie 站导出**一个** ChatGPT（codex）或 Claude 登录，用来把号搬到另一个 Magpie 站。
-它是一个 OpenCode 插件，跑在 Magpie 的插件宿主（Bun）里，只提供一个工具 `prism_export_signin`，
-Magpie 把它挂在网关的 `/mcp/magpie/tools` 上，名字是「插件短名_prism_export_signin」（从 GitHub/npm 装是
-`magpie-prism-export_prism_export_signin`，从目录装是「目录名_prism_export_signin」）。ModelPrism 先 `tools/list` 再按后缀找。
+让 ModelPrism 不用 SSH、只经 HTTP 从一个 Magpie 站导出：
+1. `prism_export_signin`：导出**一个** ChatGPT（codex）或 Claude 登录，用来把 OAuth 号搬到另一个 Magpie 站；
+2. `prism_export_provider`：按精确 `provider_id` 导出 `providers.json` 里的**单个** API Key 供应商配置（原样包含该供应商的 `key`、`keys` 多 Key 账号池、云账号 `accessKeyID`/`secretAccessKey`、路由与模型设置），用来在无 SSH 站点间迁移 Kimi / GLM / DeepSeek 等 API Key 供应商。
+
+它是一个 OpenCode 插件，跑在 Magpie 的插件宿主（Bun）里，Magpie 把两个工具挂在网关的 `/mcp/magpie/tools` 上，名字分别是
+`magpie-prism-export_prism_export_signin` 和 `magpie-prism-export_prism_export_provider`（从目录装是「目录名_工具名」）。ModelPrism 先 `tools/list` 再按后缀找。
 
 ## 安全模型
 
-- 能调到工具 ≠ 能导出：每次调用要带 `ts`（秒）、一次性 `nonce`（16 位以上 hex）和
-  `sig = HMAC-SHA256(HMAC-SHA256(MAGPIE_WEB_KEY, "modelprism-export-v1"), agent\nuser\nts\nnonce)`。
-  插件在运行任何东西之前拒绝：环境里没有 `MAGPIE_WEB_KEY`、参数形状不对、时间差超过 60 秒、签名不对（常量时间比较）、
-  nonce 10 分钟内用过、agent 不是 codex/claude、user 为空或含 `/ \ ..`、控制字符、以 `-` 开头。
-- 通过后用 `$MAGPIE_EXE accounts export <agent> <user> --format sub2api --to <私有临时目录> --yes`（参数数组，不经 shell），
+- 能调到工具 ≠ 能导出：每次调用要带 `ts`（秒）、一次性 `nonce`（16 位以上 hex，大小写归一防重放）和域分离的 HMAC-SHA256 签名：
+  - `prism_export_signin`：`sig = HMAC-SHA256(HMAC-SHA256(MAGPIE_WEB_KEY, "modelprism-export-v1"), agent\nuser\nts\nnonce)`
+  - `prism_export_provider`：`sig = HMAC-SHA256(HMAC-SHA256(MAGPIE_WEB_KEY, "modelprism-export-provider-v1"), provider_id\nts\nnonce)`
+  插件在运行任何东西或读取文件之前拒绝：环境里没有 `MAGPIE_WEB_KEY`（`prism_export_provider` 额外要求至少 16 位）、参数形状不对、时间差超过 60 秒、签名不对（常量时间比较）、
+  nonce 10 分钟内用过、`agent` 不是 codex/claude、`user` 含非法字符、`provider_id` 不满足 `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`。
+- `prism_export_signin` 通过后用 `$MAGPIE_EXE accounts export <agent> <user> --format sub2api --to <私有临时目录> --yes`（参数数组，不经 shell），
   只接受正好一个文件、正好一个号，读完无论成败删掉临时目录。导出不改变源站。
-- 返回 `{"ok":true,"agent","user","file"}` 或 `{"ok":false,"error":"简短原因"}`。日志只有
-  `prism-export: export <agent> <user> ok|failed: <原因>`，不记签名和文件。Magpie 的请求记录只记工具名、密钥名和耗时。
+- `prism_export_provider` 通过后优先从 Magpie 宿主传入的绝对配置目录读取常规文件 `providers.json`（`O_NOFOLLOW` 拒绝符号链接、有界读取上限 4 MiB、兼容 UTF-8 BOM），仅精确匹配唯一一个非隐藏（`hidden !== true`）的 `id === provider_id` 条目返回（重名拒绝），不返回其他供应商或全局配置，也不改动源站。
+- 返回 `{"ok":true,"agent","user","file"}`、`{"ok":true,"provider_id","provider"}` 或 `{"ok":false,"error":"简短原因"}`。日志只有
+  `prism-export: export ... ok|failed: <原因>`，不记签名、密钥和文件内容。Magpie 的请求记录只记工具名、密钥名和耗时。
 - 远程调用 `/mcp/magpie/tools` 还要一把**启用的网关密钥**（ModelPrism 用站点的管理密钥；只读密钥、限制了 MCP 服务器且不含
   `magpie-tools` 的密钥会被 403），且站点在网络上共享（Docker 的 `MAGPIE_ADDR=0.0.0.0:3425` 即是）。站内回环不要密钥，但仍要签名。
 - 插件和 Magpie 同一用户、同一环境变量运行：装插件就是信任它；站上别的插件同样读得到 `MAGPIE_WEB_KEY`。
@@ -44,8 +48,15 @@ curl -sS -b jar -H 'Content-Type: application/json' -X POST "$SITE/api/plugins/a
 # 4. 对 agent 隐藏。Name 取第 5 步 /api/plugins 里这个插件的 toolsServer.plugin（GitHub/npm 装是包名 magpie-prism-export，
 #    从目录装是目录的绝对路径）。回 400「has no MCP server in the library」表示宿主还没加载完，过几秒再试
 curl -sS -b jar -H 'Content-Type: application/json' -X POST "$SITE/api/library/servers/plugin-on" -d '{"Name":"magpie-prism-export","On":false}'
-# 5. 核对：tools 里有 magpie-prism-export_prism_export_signin，toolsServer.on 为 false
+# 5. 核对：tools 里有 magpie-prism-export_prism_export_signin 与 magpie-prism-export_prism_export_provider，toolsServer.on 为 false
 curl -sS -b jar "$SITE/api/plugins"
+```
+
+## 单元测试
+
+```sh
+node --test index.test.mjs
+# 或 bun test
 ```
 
 「隐藏」把插件在 Library 里的 MCP 服务器标成 hidden：任何 agent、MCP 路由（`/mcp/magpie/hub`）都不再给它；
